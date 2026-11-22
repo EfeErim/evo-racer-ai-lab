@@ -112,6 +112,19 @@ def test_server_rejects_foreign_origins(service: Service, origin: str) -> None:
     assert error.value.headers["Access-Control-Allow-Origin"] is None
 
 
+def test_server_accepts_commands_from_a_localhost_page(service: Service) -> None:
+    # The UI also opens at http://localhost:<port>; its commands carry that origin.
+    local = f"localhost:{service.server.server_port}"
+    request = Request(  # noqa: S310
+        f"{service.origin}/v1/setup/validate",
+        method="POST",
+        headers={"Content-Type": "application/json", "Host": local, "Origin": f"http://{local}"},
+        data=b"{}",
+    )
+    with urlopen(request, timeout=2) as response:  # noqa: S310
+        assert response.status == HTTPStatus.OK
+
+
 def test_server_rejects_a_foreign_host_name(service: Service) -> None:
     # A DNS-rebinding page reaches 127.0.0.1 under its own host name and sends no Origin.
     request = Request(  # noqa: S310

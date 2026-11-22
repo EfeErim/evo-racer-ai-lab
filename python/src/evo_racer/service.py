@@ -73,11 +73,15 @@ class HealthHandler(BaseHTTPRequestHandler):
         """Refuse any Host other than this loopback port, which blocks DNS rebinding."""
         if not super().parse_request():
             return False
-        port = self._app_server.server_port
-        if self.headers.get("Host") not in (f"{LOOPBACK_HOST}:{port}", f"localhost:{port}"):
+        if self.headers.get("Host") not in self._local_hosts():
             self.send_error(HTTPStatus.FORBIDDEN)
             return False
         return True
+
+    def _local_hosts(self) -> tuple[str, str]:
+        """Return the two names a browser on this machine uses to reach the service."""
+        port = self._app_server.server_port
+        return (f"{LOOPBACK_HOST}:{port}", f"localhost:{port}")
 
     def do_GET(self) -> None:
         """Return local service data without contacting any external resource."""
@@ -228,10 +232,11 @@ class HealthHandler(BaseHTTPRequestHandler):
     def _forbidden(self) -> bool:
         """Answer 403 and return True when the request comes from a foreign origin.
 
-        The UI is served from this origin, so a browser sends either no Origin or this one.
+        The UI is served from this service, so a browser sends either no Origin or one of
+        the local host names the Host check accepts.
         """
         origin = self.headers.get("Origin")
-        if origin is None or origin == f"http://{LOOPBACK_HOST}:{self._app_server.server_port}":
+        if origin is None or origin in (f"http://{host}" for host in self._local_hosts()):
             return False
         self.send_error(HTTPStatus.FORBIDDEN)
         return True
