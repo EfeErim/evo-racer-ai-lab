@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import json
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from typing import Final, Literal, cast
 
 from evo_racer.observer import RunSession, RunSettings
@@ -26,21 +27,19 @@ SMOKE_GENERATIONS: Final = 1
 SMOKE_EPISODE_SECONDS: Final = 15.0
 
 
-def build_regression_matrix() -> dict[str, object]:
-    """Run the complete deterministic matrix and return its stable signatures."""
-    cases: list[dict[str, object]] = []
-    for preset in PRESET_TRACKS:
-        compiled = compile_track_payload(preset.to_payload())
-        for algorithm in SMOKE_ALGORITHMS:
-            for seed in SMOKE_SEEDS:
-                cases.append(
-                    _run_case(
-                        compiled_track=compiled,
-                        preset_id=preset.track_id,
-                        algorithm=algorithm,
-                        seed=seed,
-                    )
-                )
+def build_regression_matrix(workers: int | None = None) -> dict[str, object]:
+    """Run the complete deterministic matrix and return its stable signatures.
+
+    Cases are independent, so ``workers`` processes change only the wall time.
+    """
+    keys = [
+        (preset.track_id, algorithm, seed)
+        for preset in PRESET_TRACKS
+        for algorithm in SMOKE_ALGORITHMS
+        for seed in SMOKE_SEEDS
+    ]
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        cases = list(pool.map(_run_preset_case, *zip(*keys, strict=True)))
     return {
         "contractVersion": MATRIX_CONTRACT_VERSION,
         "kind": "deterministic-regression",
@@ -56,6 +55,16 @@ def build_regression_matrix() -> dict[str, object]:
         },
         "cases": cases,
     }
+
+
+def _run_preset_case(preset_id: str, algorithm: str, seed: int) -> dict[str, object]:
+    preset = next(track for track in PRESET_TRACKS if track.track_id == preset_id)
+    return _run_case(
+        compiled_track=compile_track_payload(preset.to_payload()),
+        preset_id=preset_id,
+        algorithm=algorithm,
+        seed=seed,
+    )
 
 
 def _run_case(
