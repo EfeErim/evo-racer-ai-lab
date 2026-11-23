@@ -6,6 +6,7 @@ import argparse
 import http.client
 import json
 import logging
+import multiprocessing
 import signal
 import sys
 import webbrowser
@@ -16,6 +17,7 @@ from threading import Thread
 from types import FrameType
 from typing import Final
 
+from evo_racer.episode_pool import default_episode_workers
 from evo_racer.service import DEFAULT_PORT, LOOPBACK_HOST, EvoRacerServer, create_server
 from evo_racer.track_library import default_data_root
 
@@ -47,7 +49,12 @@ def run_launcher(
         raise FileNotFoundError(f"Production frontend is missing: {index_path}")
 
     try:
-        server = create_server(port=port, data_root=data_root, static_root=resolved_static_root)
+        server = create_server(
+            port=port,
+            data_root=data_root,
+            static_root=resolved_static_root,
+            episode_workers=default_episode_workers(),
+        )
     except OSError as error:
         if not _evoracer_is_serving(port):
             raise RuntimeError(
@@ -67,7 +74,7 @@ def run_launcher(
     try:
         server.serve_forever()
     finally:
-        server.run_manager.close()
+        server.run_manager.shutdown()
         server.server_close()
 
 
@@ -163,4 +170,7 @@ def _show_startup_error(message: str) -> None:
 
 
 if __name__ == "__main__":
+    # The packaged EXE is also each episode worker; this returns at once in the parent
+    # and never returns in a worker.
+    multiprocessing.freeze_support()
     main()

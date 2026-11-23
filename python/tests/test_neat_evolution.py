@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import pickle
 import random
 from pathlib import Path
 from typing import Any
@@ -188,3 +189,27 @@ def test_shared_neat_fixture_round_trips_in_python() -> None:
 
     assert candidate.to_payload() == fixture
     assert network.activate((0.2,) * 10) == pytest.approx((0.2, -0.25, 0.45))
+
+
+def test_runtime_network_equals_the_reference_and_survives_pickling() -> None:
+    population, config = create_neat_population(population_size=12, seed=73)
+    generator = random.Random(73)
+    stream = NEATRandomStream(73)
+    networks: list[CompiledNEATNetwork] = []
+    with stream.active():
+        for genome in population.population.values():
+            for _ in range(40):
+                genome.mutate(config.genome_config)
+            networks.append(compile_neat_network(genome, config))
+    assert any(len(network.nodes) > 3 for network in networks)
+    for network in networks:
+        restored = pickle.loads(pickle.dumps(network))
+        for _ in range(25):
+            features = tuple(generator.uniform(-1.0, 1.0) for _ in range(10))
+            values = dict(zip(network.input_keys, features, strict=True))
+            for node in network.nodes:
+                total = sum(values[link.source] * link.weight for link in node.links)
+                raw = node.bias + node.response * total
+                values[node.key] = raw if node.activation == "identity" else math.tanh(raw)
+            assert network.node_values(features) == values
+            assert restored.node_values(features) == values

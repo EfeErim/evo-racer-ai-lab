@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import math
+import operator
 import random
 import statistics
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib import resources
 from threading import RLock
 from typing import Any, Final, cast
@@ -172,12 +173,17 @@ class RuntimeNode:
     bias: float
     response: float
     links: tuple[RuntimeLink, ...]
+    sources: tuple[int, ...] = field(init=False, repr=False, compare=False)
+    weights: tuple[float, ...] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.activation not in {"identity", "tanh"}:
             raise ValueError(f"Unsupported runtime activation: {self.activation}.")
         if self.aggregation != "sum":
             raise ValueError(f"Unsupported runtime aggregation: {self.aggregation}.")
+        # Unpacked once so activation needs no attribute lookups per link.
+        object.__setattr__(self, "sources", tuple(link.source for link in self.links))
+        object.__setattr__(self, "weights", tuple(link.weight for link in self.links))
 
     def to_payload(self) -> dict[str, object]:
         return {
@@ -236,8 +242,9 @@ class CompiledNEATNetwork:
     def node_values(self, features: Sequence[float]) -> dict[int, float]:
         """Return the value of every input and evaluated node for one input vector."""
         values = dict(zip(self.input_keys, features, strict=True))
+        value_of = values.__getitem__
         for node in self.nodes:
-            total = sum(values[link.source] * link.weight for link in node.links)
+            total = sum(map(operator.mul, map(value_of, node.sources), node.weights))
             raw = node.bias + node.response * total
             values[node.key] = raw if node.activation == "identity" else math.tanh(raw)
         return values
@@ -400,20 +407,14 @@ def create_neat_population(
 NEATEvaluator = Callable[[NEATCandidate], CandidateEvaluation]
 
 
-def score_neat_generation(
+def neat_candidates(
     generation: int,
-    genomes: list[tuple[int, object]],
+    genomes: Sequence[tuple[int, object]],
     config: object,
-    evaluate: NEATEvaluator,
-) -> NEATGenerationReport:
-    """Evaluate one neat-python generation in genome-key order and set each fitness.
-
-    neat-python reads ``genome.fitness`` back to select parents, so this is the only
-    place fitness enters the population. Vehicle genes must not change while a
-    candidate is being driven.
-    """
-    scored: list[NEATScoredCandidate] = []
-    for genome_key, raw_genome in sorted(genomes):
+) -> list[tuple[EvoRacerGenome, NEATCandidate]]:
+    """Compile a neat-python generation into candidates, in genome-key order."""
+    entries: list[tuple[EvoRacerGenome, NEATCandidate]] = []
+    for genome_key, raw_genome in sorted(genomes, key=lambda item: item[0]):
         if not isinstance(raw_genome, EvoRacerGenome):
             raise TypeError("NEAT population contains an unsupported genome.")
         candidate = NEATCandidate(
@@ -422,6 +423,29 @@ def score_neat_generation(
             network=compile_neat_network(raw_genome, config),
             vehicle=raw_genome.vehicle_genome,
         )
+        entries.append((raw_genome, candidate))
+    return entries
+
+
+def score_neat_generation(
+    generation: int,
+    genomes: list[tuple[int, object]],
+    config: object,
+    evaluate: NEATEvaluator,
+    prepare: Callable[[Sequence[NEATCandidate]], None] | None = None,
+) -> NEATGenerationReport:
+    """Evaluate one neat-python generation in genome-key order and set each fitness.
+
+    neat-python reads ``genome.fitness`` back to select parents, so this is the only
+    place fitness enters the population. Vehicle genes must not change while a
+    candidate is being driven. ``prepare`` sees every candidate before the first is
+    evaluated, so their episodes can start in parallel.
+    """
+    entries = neat_candidates(generation, genomes, config)
+    if prepare is not None:
+        prepare([candidate for _, candidate in entries])
+    scored: list[NEATScoredCandidate] = []
+    for raw_genome, candidate in entries:
         before_vehicle = raw_genome.vehicle_genome
         evaluation = evaluate(candidate)
         if raw_genome.vehicle_genome != before_vehicle:

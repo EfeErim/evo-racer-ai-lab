@@ -31,3 +31,4 @@ def close_run_managers(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     for manager in managers:
         for run_id in list(manager._workers):
             manager.wait_until_idle(run_id, 120.0)
+        manager.shutdown()

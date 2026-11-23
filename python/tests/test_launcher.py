@@ -17,7 +17,7 @@ class _FakeRunManager:
     def __init__(self) -> None:
         self.closed = False
 
-    def close(self) -> None:
+    def shutdown(self) -> None:
         self.closed = True
 
 

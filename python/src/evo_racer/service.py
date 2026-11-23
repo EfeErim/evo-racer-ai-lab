@@ -16,6 +16,7 @@ from threading import Thread
 from typing import Final, cast
 from urllib.parse import unquote, urlsplit
 
+from evo_racer.episode_pool import default_episode_workers
 from evo_racer.onboarding import validate_setup
 from evo_racer.run_manager import RunManager
 from evo_racer.track_generation import assist_track_closure_payload, generate_track_payload
@@ -300,25 +301,26 @@ def create_server(
     port: int = DEFAULT_PORT,
     data_root: Path | None = None,
     static_root: Path | None = None,
+    episode_workers: int = 0,
 ) -> EvoRacerServer:
     """Create a service that cannot bind beyond the IPv4 loopback interface."""
     server = EvoRacerServer((LOOPBACK_HOST, port), HealthHandler)
     server.data_root = data_root
-    server.run_manager = RunManager(data_root)
+    server.run_manager = RunManager(data_root, episode_workers=episode_workers)
     server.static_root = static_root.resolve() if static_root is not None else None
     return server
 
 
 def run(port: int = DEFAULT_PORT) -> None:
     """Run the development service until interrupted; Vite proxies the UI's requests here."""
-    server = create_server(port)
+    server = create_server(port, episode_workers=default_episode_workers())
     print(f"EvoRacer local service listening on http://{LOOPBACK_HOST}:{port}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        server.run_manager.close()
+        server.run_manager.shutdown()
         server.server_close()
 
 

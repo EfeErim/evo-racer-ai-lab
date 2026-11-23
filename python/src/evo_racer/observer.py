@@ -7,10 +7,12 @@ import hashlib
 import json
 import math
 from collections.abc import Sequence
+from concurrent.futures import Future
 from dataclasses import dataclass
 from threading import RLock
 from typing import Any, Final, Literal, cast
 
+from evo_racer.episode_pool import EpisodePool
 from evo_racer.evolution import (
     EVOLUTION_CONTRACT_VERSION,
     CandidateEvaluation,
@@ -27,6 +29,7 @@ from evo_racer.neat_evolution import (
     NEATRandomStream,
     NEATScoredCandidate,
     create_neat_population,
+    neat_candidates,
     score_neat_generation,
 )
 from evo_racer.race_insight import (
@@ -112,9 +115,18 @@ class RunSession:
         run_id: str,
         compiled_track: dict[str, object],
         settings: RunSettings,
+        episode_pool: EpisodePool | None = None,
     ) -> None:
         self.run_id = run_id
         self.compiled_track = compiled_track
+        self.episode_pool = episode_pool
+        self._track_key = hashlib.sha256(
+            json.dumps(compiled_track, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+        # Candidate id -> (controller parameters, setup, episode in a worker).
+        self._prefetched: dict[
+            str, tuple[tuple[float, ...], VehicleSetup, Future[EpisodeResult]]
+        ] = {}
         self.track = cast(dict[str, object], compiled_track["track"])
         self.geometry = TrackGeometry.from_compiled(compiled_track)
         self.settings = settings
@@ -168,11 +180,15 @@ class RunSession:
                 if self.settings.algorithm == "fixed-ga"
                 else self._advance_neat()
             )
-        except Exception:
+        except BaseException:
+            self._cancel_prefetched()
             with self._lock:
                 self._clear_live_progress()
             raise
         ranked_results = _ranked(report.results)
+        if len(self.reports) + 1 < self.settings.generations:
+            # Workers drive the next generation while this thread builds the race view.
+            self._prefetch(self._next_candidates())
         race = self._race_with_insight(report, ranked_results, episodes)
         with self._lock:
             self.reports.append(report)
@@ -199,6 +215,9 @@ class RunSession:
                 self._finalize("completed")
             elif pending_command is not None:
                 self._apply_command(pending_command)
+            # cast: mypy keeps the narrowing from the check at the top of advance().
+            if cast(RunStatus, self.status) != "running":
+                self._cancel_prefetched()
 
     def _race_with_insight(
         self,
@@ -371,7 +390,9 @@ class RunSession:
         }
 
     @classmethod
-    def from_run_document(cls, payload: object) -> RunSession:
+    def from_run_document(
+        cls, payload: object, episode_pool: EpisodePool | None = None
+    ) -> RunSession:
         """Rebuild a saved generation boundary and fail on deterministic drift."""
         document = validate_run_document(payload)
         checkpoint = cast(dict[str, object], document["checkpoint"])
@@ -381,6 +402,7 @@ class RunSession:
             run_id=cast(str, document["runId"]),
             compiled_track=compile_track_payload(document["track"]),
             settings=RunSettings.from_payload(cast(dict[str, object], document["settings"])),
+            episode_pool=episode_pool,
         )
         generation = cast(int, checkpoint["generation"])
         for _ in range(generation):
@@ -434,6 +456,7 @@ class RunSession:
         if ga is None:
             raise RuntimeError("Fixed GA session is not initialized.")
         episodes: dict[str, EpisodeResult] = {}
+        self._prefetch(ga.population)
         report = ga.evaluate(lambda candidate: self._evaluate_live(candidate, episodes))
         if len(self.reports) + 1 < self.settings.generations:
             ga.advance(report)
@@ -444,17 +467,33 @@ class RunSession:
         candidate: FixedCandidate | NEATCandidate,
         episodes: dict[str, EpisodeResult],
     ) -> CandidateEvaluation:
-        """Drive one candidate with live telemetry and keep its episode for the race view."""
+        """Drive one candidate, or collect its worker's episode, and keep it for the race view.
+
+        Driven here, the candidate streams live telemetry; from a worker, only its last
+        telemetry is shown. Either way the episode is the same.
+        """
         self._begin_live_candidate(candidate.candidate_id, len(episodes) + 1)
-        episode = evaluate_episode(
-            self.geometry,
-            candidate.controller,
+        pending = self._prefetched.pop(candidate.candidate_id, None)
+        if pending is not None and (pending[0], pending[1]) != (
+            candidate.controller.parameters,
             candidate.setup,
-            max_seconds=self.settings.episode_seconds,
-            selected_car_id=candidate.candidate_id,
-            telemetry_callback=self._publish_live_telemetry,
-            trace_interval_steps=RACE_TRACE_INTERVAL_STEPS,
-        )
+        ):
+            # Not the candidate that was sent ahead; drive this one here instead.
+            pending[2].cancel()
+            pending = None
+        if pending is not None:
+            episode = pending[2].result()
+            self._publish_live_telemetry(episode.telemetry[-1])
+        else:
+            episode = evaluate_episode(
+                self.geometry,
+                candidate.controller,
+                candidate.setup,
+                max_seconds=self.settings.episode_seconds,
+                selected_car_id=candidate.candidate_id,
+                telemetry_callback=self._publish_live_telemetry,
+                trace_interval_steps=RACE_TRACE_INTERVAL_STEPS,
+            )
         episodes[candidate.candidate_id] = episode
         return episode_fitness(episode, episode_step_limit(self.settings.episode_seconds))
 
@@ -478,6 +517,7 @@ class RunSession:
                     genomes,
                     active_config,
                     lambda candidate: self._evaluate_live(candidate, episodes),
+                    self._prefetch,
                 )
             )
 
@@ -486,6 +526,47 @@ class RunSession:
         if len(produced) != 1:
             raise RuntimeError("NEAT did not produce exactly one generation report.")
         return produced[0], episodes
+
+    def _prefetch(self, candidates: Sequence[FixedCandidate | NEATCandidate]) -> None:
+        """Start the episode of every candidate not yet sent to the pool, if there is one."""
+        pool = self.episode_pool
+        if pool is None:
+            return
+        for candidate in candidates:
+            if candidate.candidate_id in self._prefetched:
+                continue
+            self._prefetched[candidate.candidate_id] = (
+                candidate.controller.parameters,
+                candidate.setup,
+                pool.submit(
+                    self._track_key,
+                    self.compiled_track,
+                    candidate.controller,
+                    candidate.setup,
+                    max_seconds=self.settings.episode_seconds,
+                    selected_car_id=candidate.candidate_id,
+                    trace_interval_steps=RACE_TRACE_INTERVAL_STEPS,
+                ),
+            )
+
+    def _next_candidates(self) -> Sequence[FixedCandidate | NEATCandidate]:
+        """The population the next generation will drive; bred, not yet evaluated."""
+        if self.episode_pool is None:
+            return ()
+        if self._fixed_ga is not None:
+            return self._fixed_ga.population
+        population, config = self._neat_population, self._neat_config
+        if population is None or config is None:
+            return ()
+        entries = neat_candidates(
+            int(population.generation), list(population.population.items()), config
+        )
+        return [candidate for _, candidate in entries]
+
+    def _cancel_prefetched(self) -> None:
+        for _, _, pending in self._prefetched.values():
+            pending.cancel()
+        self._prefetched.clear()
 
     def _finalize(self, status: Literal["stopped", "completed"]) -> None:
         if self.result is not None:

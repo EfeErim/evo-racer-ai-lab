@@ -86,7 +86,9 @@ Browser UI (TypeScript, Vite, no framework)  ──JSON over 127.0.0.1──▶ 
 if finished − 75 if it crashes`. A collision ends the episode, so the penalty applies at
   most once.
 - After Start, Python trains on its own worker until the run completes, pauses or
-  stops. The UI only reads: it polls a snapshot every 250 ms and replays the top 12 cars
+  stops, and drives each generation's cars on up to 8 worker processes. An episode draws
+  no random numbers and results are collected in population order, so the worker count
+  never changes a result. The UI only reads: it polls a snapshot every 250 ms and replays the top 12 cars
   of each finished generation from poses Python recorded during training.
 
 More in [architecture](docs/architecture.md).

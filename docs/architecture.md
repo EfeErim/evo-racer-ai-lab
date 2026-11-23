@@ -57,6 +57,16 @@ generation at a time until the run pauses, stops, completes, is deleted or the a
 Observe only reads a snapshot, so how often the browser polls cannot change a result.
 Pause and stop apply at the end of the current generation.
 
+The app's runs share one process pool (`episode_pool.py`, one worker per logical core
+minus one, at most 8). A session sends every candidate of a generation to the pool,
+then collects the episodes in population order; while it builds the race view, the
+next generation's candidates already run. An episode is a pure function of track,
+controller, setup and duration, so a worker returns the same bits the training thread
+would, and `test_episode_pool.py` compares pooled and serial runs. Pooled candidates
+report their telemetry when they finish rather than while they drive. Without a pool
+(the tests' default, the benchmark tools) a session drives candidates itself. Exit
+cancels queued episodes; the run resumes from its last saved generation.
+
 When a generation finishes, Python sends its top 12 cars' poses (one every three physics
 steps) once, as a transient `generationRace`; the browser acknowledges the race it holds
 and plays it on one long-lived canvas, interpolating between poses for display only. The

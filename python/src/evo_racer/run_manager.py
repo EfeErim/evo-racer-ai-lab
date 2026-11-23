@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import logging
 import uuid
+from concurrent.futures import CancelledError
 from pathlib import Path
 from threading import RLock, Thread, current_thread
 from typing import Final, cast
 
+from evo_racer.episode_pool import EpisodePool
 from evo_racer.observer import (
     OBSERVATION_CONTRACT_VERSION,
     RunSession,
@@ -37,9 +39,13 @@ class RunManager:
 
     Lock order is manager lock, then session lock. A session never takes the
     manager lock, and no thread is joined while the manager lock is held.
+
+    With ``episode_workers`` of two or more, every run drives its candidates on one
+    shared process pool; results do not depend on the worker count.
     """
 
-    def __init__(self, data_root: Path | None = None) -> None:
+    def __init__(self, data_root: Path | None = None, *, episode_workers: int = 0) -> None:
+        self._episode_pool = EpisodePool(episode_workers) if episode_workers >= 2 else None
         self._sessions: dict[str, RunSession] = {}
         self._workers: dict[str, Thread] = {}
         self._worker_errors: dict[str, str] = {}
@@ -63,6 +69,7 @@ class RunManager:
             run_id=run_id,
             compiled_track=_resolve_compiled_track(payload),
             settings=RunSettings.from_payload(settings_value),
+            episode_pool=self._episode_pool,
         )
         with self._lock:
             self._sessions[run_id] = session
@@ -151,7 +158,7 @@ class RunManager:
         if session is None:
             try:
                 document = read_run_document(run_id, self._data_root)
-                session = RunSession.from_run_document(document)
+                session = RunSession.from_run_document(document, self._episode_pool)
             except FileNotFoundError:
                 return _run_error("RUN_NOT_FOUND", "runId", "The local run does not exist.")
             except (RunRecordError, ValueError):
@@ -217,6 +224,16 @@ class RunManager:
         with self._lock:
             self._closed = True
 
+    def shutdown(self) -> None:
+        """Close, then cancel queued episodes so the process can exit promptly.
+
+        A generation cut short this way is not saved; its run resumes from the
+        previous generation boundary.
+        """
+        self.close()
+        if self._episode_pool is not None:
+            self._episode_pool.shutdown()
+
     def wait_until_idle(self, run_id: str, timeout: float) -> bool:
         """Wait up to ``timeout`` seconds for the run's worker to exit."""
         with self._lock:
@@ -268,6 +285,9 @@ class RunManager:
                     if self._sessions.get(run_id) is not session:
                         return
                     self._persist(session)
+        except CancelledError:
+            # Only shutdown cancels episodes; the run keeps its last saved boundary.
+            LOGGER.info("Training of run %s stopped by shutdown", run_id)
         except Exception as error:
             # Worker boundary: the client only receives a stable error code, so keep the cause.
             LOGGER.exception("Training worker failed for run %s", run_id)
