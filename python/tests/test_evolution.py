@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import json
 import math
+import random
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from evo_racer.evolution import (
+    NETWORK_HIDDEN_COUNT,
+    NETWORK_INPUT_COUNT,
+    NETWORK_OUTPUT_COUNT,
     NETWORK_PARAMETER_COUNT,
     CandidateEvaluation,
     FeedForwardController,
@@ -279,3 +283,42 @@ def test_shared_fixed_ga_fixture_round_trips_in_python() -> None:
 
     assert genome.to_payload() == fixture
     assert scored.candidate.controller.parameters == network.parameters
+
+
+def _reference_layer_values(
+    parameters: tuple[float, ...], features: tuple[float, ...]
+) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """The generator-expression form the map-based network replaced."""
+    hidden_weight_count = NETWORK_INPUT_COUNT * NETWORK_HIDDEN_COUNT
+    output_offset = hidden_weight_count + NETWORK_HIDDEN_COUNT
+    output_weight_count = NETWORK_HIDDEN_COUNT * NETWORK_OUTPUT_COUNT
+    hidden = []
+    for hidden_index in range(NETWORK_HIDDEN_COUNT):
+        total = parameters[hidden_weight_count + hidden_index]
+        total += sum(
+            feature * parameters[hidden_index * NETWORK_INPUT_COUNT + input_index]
+            for input_index, feature in enumerate(features)
+        )
+        hidden.append(math.tanh(total))
+    outputs = []
+    for output_index in range(NETWORK_OUTPUT_COUNT):
+        total = parameters[output_offset + output_weight_count + output_index]
+        total += sum(
+            value * parameters[output_offset + output_index * NETWORK_HIDDEN_COUNT + hidden_index]
+            for hidden_index, value in enumerate(hidden)
+        )
+        outputs.append(total)
+    return tuple(hidden), tuple(outputs)
+
+
+def test_network_layers_equal_the_reference_bit_for_bit() -> None:
+    generator = random.Random(4242)
+    for _ in range(200):
+        network = FeedForwardNetwork(
+            tuple(generator.uniform(-5.0, 5.0) for _ in range(NETWORK_PARAMETER_COUNT))
+        )
+        for _ in range(20):
+            features = tuple(generator.uniform(-1.0, 1.0) for _ in range(NETWORK_INPUT_COUNT))
+            assert network.layer_values(features) == _reference_layer_values(
+                network.parameters, features
+            )

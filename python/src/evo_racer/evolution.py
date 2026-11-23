@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import operator
 import random
 import statistics
 from collections.abc import Callable, Sequence
@@ -68,9 +69,13 @@ class FeedForwardNetwork:
         for hidden_index in range(NETWORK_HIDDEN_COUNT):
             weight_offset = hidden_index * NETWORK_INPUT_COUNT
             total = hidden_biases[hidden_index]
+            # map(operator.mul) forms the same products as a generator, only faster.
             total += sum(
-                feature * hidden_weights[weight_offset + input_index]
-                for input_index, feature in enumerate(features)
+                map(
+                    operator.mul,
+                    features,
+                    hidden_weights[weight_offset : weight_offset + NETWORK_INPUT_COUNT],
+                )
             )
             hidden.append(math.tanh(total))
 
@@ -79,8 +84,11 @@ class FeedForwardNetwork:
             weight_offset = output_index * NETWORK_HIDDEN_COUNT
             total = output_biases[output_index]
             total += sum(
-                value * output_weights[weight_offset + hidden_index]
-                for hidden_index, value in enumerate(hidden)
+                map(
+                    operator.mul,
+                    hidden,
+                    output_weights[weight_offset : weight_offset + NETWORK_HIDDEN_COUNT],
+                )
             )
             outputs.append(total)
 

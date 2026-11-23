@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -21,6 +22,7 @@ from evo_racer.simulation import (
     evaluate_episode,
     step_physics,
 )
+from evo_racer.track_generation import generate_track_payload
 from evo_racer.tracks import PRESET_TRACKS
 from preset_tracks import preset_geometry
 
@@ -53,6 +55,71 @@ def _unfiltered_sensor_distances(geometry: TrackGeometry, state: VehicleState) -
                     nearest = min(nearest, ray_distance)
         distances.append(nearest)
     return tuple(distances)
+
+
+def _equivalence_geometries() -> list[TrackGeometry]:
+    """Every preset and generated tracks of each length and difficulty."""
+    geometries = [preset_geometry(track.track_id) for track in PRESET_TRACKS]
+    for seed, length, difficulty in (
+        (731, "short", "easy"),
+        (19, "medium", "technical"),
+        (4242, "long", "hard"),
+        (90210, "long", "technical"),
+    ):
+        generated = generate_track_payload(
+            {"contractVersion": 1, "seed": seed, "length": length, "difficulty": difficulty}
+        )
+        geometries.append(
+            TrackGeometry.from_compiled(cast(dict[str, object], generated["compiled"]))
+        )
+    return geometries
+
+
+def _probe_points(geometry: TrackGeometry) -> list[tuple[float, float]]:
+    """Points near the road on a 3 m lattice aligned to the 6 m projection cells, so
+    every cell edge and corner is hit, two jittered copies, and a coarse lattice far off-road
+    for the full-scan path."""
+    near: set[tuple[int, int]] = set()
+    reach = geometry.road_width / 2.0 + 5.0
+    for start_x, start_y, segment_x, segment_y, *_ in geometry.centerline_segments:
+        end_x, end_y = start_x + segment_x, start_y + segment_y
+        for i in range(
+            math.floor((min(start_x, end_x) - reach) / 3.0),
+            math.ceil((max(start_x, end_x) + reach) / 3.0) + 1,
+        ):
+            for j in range(
+                math.floor((min(start_y, end_y) - reach) / 3.0),
+                math.ceil((max(start_y, end_y) + reach) / 3.0) + 1,
+            ):
+                near.add((i, j))
+    lattice = [(3.0 * i, 3.0 * j) for i, j in sorted(near)]
+    xs = [x for x, _ in lattice]
+    ys = [y for _, y in lattice]
+    far = [
+        (x, y)
+        for x in range(math.floor(min(xs)) - 30, math.ceil(max(xs)) + 31, 12)
+        for y in range(math.floor(min(ys)) - 30, math.ceil(max(ys)) + 31, 12)
+    ]
+    jitter = [
+        (x + dx, y + dy) for x, y in lattice for dx, dy in ((0.7071, -0.3183), (-1.4142, 1.2732))
+    ]
+    return lattice + jitter + [(float(x), float(y)) for x, y in far]
+
+
+def test_grid_projection_equals_the_full_scan_on_every_track() -> None:
+    for geometry in _equivalence_geometries():
+        segments = tuple(enumerate(geometry.centerline_segments))
+        for point in _probe_points(geometry):
+            assert geometry.project(point) == geometry._closest(point, segments), point
+
+
+def test_sensor_grid_equals_every_boundary_segment_on_every_track() -> None:
+    for geometry in _equivalence_geometries():
+        for index, (x, y) in enumerate(_probe_points(geometry)[::10]):
+            state = VehicleState(x=x, y=y, heading=(index * 0.731) % (2.0 * math.pi))
+            assert geometry.sensor_distances(state) == _unfiltered_sensor_distances(
+                geometry, state
+            ), (x, y)
 
 
 def _advance(
@@ -195,21 +262,6 @@ def test_swept_collision_and_sensors_use_derived_track_corridor() -> None:
         geometry.road_width / 2.0 - VEHICLE_RADIUS
     )
     assert state.forward_speed == 0.0
-
-
-@pytest.mark.parametrize("track_id", tuple(track.track_id for track in PRESET_TRACKS))
-@pytest.mark.parametrize("heading_offset", (0.0, 0.37, -1.1))
-def test_sensor_bounds_filter_preserves_intersections(track_id: str, heading_offset: float) -> None:
-    geometry = preset_geometry(track_id)
-    state = VehicleState(
-        x=geometry.spawn.x,
-        y=geometry.spawn.y,
-        heading=geometry.spawn.heading + heading_offset,
-    )
-
-    assert geometry.sensor_distances(state) == pytest.approx(
-        _unfiltered_sensor_distances(geometry, state), rel=0.0, abs=1e-12
-    )
 
 
 class _MutatingController:

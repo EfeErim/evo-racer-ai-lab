@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import random
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Protocol, cast
 
@@ -34,9 +34,15 @@ SENSOR_ANGLES: Final[tuple[float, ...]] = tuple(
     math.radians(degrees) for degrees in (-75.0, -45.0, -22.5, 0.0, 22.5, 45.0, 75.0)
 )
 TELEMETRY_INTERVAL_STEPS: Final = 30
+# Spatial indexes for projection and sensing. These values change speed only, never a result.
+PROJECTION_CELL: Final = 6.0  # m
+PROJECTION_REACH_MARGIN: Final = 2.0  # m beyond the half road width
+SENSOR_CELL: Final = 6.0  # m; grid for the sensors' candidate boundary segments
 type TracePose = tuple[float, float, float, float, float]
 """Presentation-only pose: simulated seconds, x, y, heading, forward speed."""
 type Point = tuple[float, float]
+type _Segment = tuple[float, float, float, float, float, float, float]
+type _IndexedSegment = tuple[int, _Segment]
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,7 +239,7 @@ class TrackGeometry:
         self.road_width = road_width
         self.spawn = spawn
         cumulative = [0.0]
-        centerline_segments: list[tuple[float, float, float, float, float, float, float]] = []
+        centerline_segments: list[_Segment] = []
         for start, end in zip(centerline, centerline[1:], strict=False):
             segment_x = end[0] - start[0]
             segment_y = end[1] - start[1]
@@ -253,6 +259,8 @@ class TrackGeometry:
         self.cumulative_distances = tuple(cumulative)
         self.length = cumulative[-1]
         self.centerline_segments = tuple(centerline_segments)
+        self._projection_reach = road_width / 2.0 + PROJECTION_REACH_MARGIN
+        self._projection_cells = _projection_cells(self.centerline_segments, self._projection_reach)
         self.boundary_segments = tuple(
             (
                 start[0],
@@ -267,6 +275,7 @@ class TrackGeometry:
             for boundary in self.boundaries
             for start, end in zip(boundary, boundary[1:], strict=False)
         )
+        self._sensor_cells = _sensor_cells(self.boundary_segments)
 
     @classmethod
     def from_compiled(cls, compiled: dict[str, object]) -> TrackGeometry:
@@ -283,7 +292,25 @@ class TrackGeometry:
         )
 
     def project(self, point: Point) -> TrackProjection:
-        """Project a point onto the closest closed centerline segment."""
+        """Project a point onto the closest closed centerline segment.
+
+        Scans only the segments listed for the point's grid cell, in index order and with
+        the same arithmetic as a full scan. Every segment whose bounding box lies within
+        the projection reach of the cell is listed, and a segment's distance is at least
+        its bounding box's, so when the best listed distance is within the reach no
+        unlisted segment can be closer or tie. Otherwise every segment is scanned. Either
+        way the result, including the lowest index among ties, is the full scan's.
+        """
+        rows = self._projection_cells.get(
+            (math.floor(point[0] / PROJECTION_CELL), math.floor(point[1] / PROJECTION_CELL))
+        )
+        if rows is not None:
+            projection = self._closest(point, rows)
+            if projection.distance <= self._projection_reach:
+                return projection
+        return self._closest(point, enumerate(self.centerline_segments))
+
+    def _closest(self, point: Point, rows: Iterable[_IndexedSegment]) -> TrackProjection:
         best_point = self.centerline[0]
         best_distance_squared = math.inf
         best_path_distance = 0.0
@@ -296,7 +323,7 @@ class TrackGeometry:
             length_squared,
             segment_length,
             tangent_heading,
-        ) in enumerate(self.centerline_segments):
+        ) in rows:
             offset_x = point[0] - start_x
             offset_y = point[1] - start_y
             # Inlined clamp(..., 0.0, 1.0): this line runs for every segment of every projection.
@@ -365,16 +392,23 @@ class TrackGeometry:
         search_max_x = state.x + SENSOR_RANGE
         search_min_y = state.y - SENSOR_RANGE
         search_max_y = state.y + SENSOR_RANGE
-        nearby_segments = tuple(
-            segment
-            for segment in self.boundary_segments
-            if not (
-                segment[5] < search_min_x
-                or segment[4] > search_max_x
-                or segment[7] < search_min_y
-                or segment[6] > search_max_y
-            )
+        # Every segment within sensor range of the state's cell. A superset of the segments
+        # in range of the state itself is enough: the result is a minimum over the same
+        # per-segment values.
+        nearby_segments = self._sensor_cells.get(
+            (math.floor(state.x / SENSOR_CELL), math.floor(state.y / SENSOR_CELL))
         )
+        if nearby_segments is None:
+            nearby_segments = tuple(
+                segment
+                for segment in self.boundary_segments
+                if not (
+                    segment[5] < search_min_x
+                    or segment[4] > search_max_x
+                    or segment[7] < search_min_y
+                    or segment[6] > search_max_y
+                )
+            )
         for angle in SENSOR_ANGLES:
             heading = state.heading + angle
             direction_x = math.cos(heading)
@@ -692,15 +726,15 @@ def evaluate_episode(
             heading_error=signed_heading_delta(projection.tangent_heading, state.heading),
             sensor_distances=sensors,
         )
-        controls = controller.control(observation, geometry).clamped()
-
+        # step_physics clamps the raw output once and returns the clamped controls.
         result = step_physics(
             state,
-            controls,
+            controller.control(observation, geometry),
             fixed_setup,
             geometry,
             current_projection=projection,
         )
+        controls = result.controls
         state = result.state
         steps = step_index + 1
         next_projection = result.projection
@@ -755,6 +789,60 @@ def evaluate_episode(
         telemetry=tuple(telemetry),
         trace=tuple(trace),
     )
+
+
+def _projection_cells(
+    segments: Sequence[_Segment], reach: float
+) -> dict[tuple[int, int], tuple[_IndexedSegment, ...]]:
+    """List, per grid cell, the segments whose bounding box lies within ``reach`` of it.
+
+    The 1e-6 m slack keeps a segment whose gap equals the reach after rounding.
+    """
+    limit = reach + 1e-6
+    cells: dict[tuple[int, int], list[_IndexedSegment]] = {}
+    for index, segment in enumerate(segments):
+        start_x, start_y, segment_x, segment_y = segment[:4]
+        min_x, max_x = sorted((start_x, start_x + segment_x))
+        min_y, max_y = sorted((start_y, start_y + segment_y))
+        for cell_x in range(
+            math.floor((min_x - limit) / PROJECTION_CELL),
+            math.floor((max_x + limit) / PROJECTION_CELL) + 1,
+        ):
+            cell_min_x = cell_x * PROJECTION_CELL
+            gap_x = max(0.0, cell_min_x - max_x, min_x - (cell_min_x + PROJECTION_CELL))
+            for cell_y in range(
+                math.floor((min_y - limit) / PROJECTION_CELL),
+                math.floor((max_y + limit) / PROJECTION_CELL) + 1,
+            ):
+                cell_min_y = cell_y * PROJECTION_CELL
+                gap_y = max(0.0, cell_min_y - max_y, min_y - (cell_min_y + PROJECTION_CELL))
+                if math.hypot(gap_x, gap_y) <= limit:
+                    cells.setdefault((cell_x, cell_y), []).append((index, segment))
+    return {cell: tuple(rows) for cell, rows in cells.items()}
+
+
+def _sensor_cells(
+    segments: Sequence[tuple[float, ...]],
+) -> dict[tuple[int, int], tuple[tuple[float, ...], ...]]:
+    """List, per grid cell, the boundary segments within sensor range of any point in it.
+
+    Segments keep their boundary order. The 1 cm slack covers a point that rounding
+    places in a neighbouring cell.
+    """
+    reach = SENSOR_RANGE + 0.01
+    cells: dict[tuple[int, int], list[tuple[float, ...]]] = {}
+    for segment in segments:
+        min_x, max_x, min_y, max_y = segment[4:8]
+        for cell_x in range(
+            math.floor((min_x - reach) / SENSOR_CELL),
+            math.floor((max_x + reach) / SENSOR_CELL) + 1,
+        ):
+            for cell_y in range(
+                math.floor((min_y - reach) / SENSOR_CELL),
+                math.floor((max_y + reach) / SENSOR_CELL) + 1,
+            ):
+                cells.setdefault((cell_x, cell_y), []).append(segment)
+    return {cell: tuple(rows) for cell, rows in cells.items()}
 
 
 def _move_toward(value: float, target: float, maximum_delta: float) -> float:
