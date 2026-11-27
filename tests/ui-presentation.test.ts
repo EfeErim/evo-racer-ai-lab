@@ -73,7 +73,7 @@ describe("start failure wording", () => {
 });
 
 describe("Results verdict", () => {
-  it("answers yes when best fitness rose over the run", () => {
+  it("reports a rise without claiming it beat random search", () => {
     const verdict = fitnessVerdict(
       resultWith(
         [
@@ -84,12 +84,15 @@ describe("Results verdict", () => {
       ),
     );
 
-    expect(verdict.headline).toBe("Yes, the cars got better over the run");
+    expect(verdict.headline).toBe("The best score rose over the run");
     expect(verdict.evidence).toContain("rose by 20.0");
+    expect(verdict.evidence).toContain(
+      "does not show that evolution beat random search",
+    );
     expect(verdict.tone).toBe("success");
   });
 
-  it("answers no when best fitness did not rise", () => {
+  it("reports no rise when best fitness stayed flat", () => {
     const verdict = fitnessVerdict(
       resultWith(
         [
@@ -100,9 +103,7 @@ describe("Results verdict", () => {
       ),
     );
 
-    expect(verdict.headline).toBe(
-      "No, the cars did not get better over the run",
-    );
+    expect(verdict.headline).toBe("The best score did not rise over the run");
     expect(verdict.tone).toBe("warning");
   });
 

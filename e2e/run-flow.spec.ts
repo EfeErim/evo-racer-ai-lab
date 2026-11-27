@@ -51,7 +51,7 @@ test("the recommended run races, reaches Results and reopens from Saved runs", a
 
   await stopAndOpenResults(page);
   await expect(
-    page.getByRole("heading", { name: /got better|Too early/ }),
+    page.getByRole("heading", { name: /score rose|did not rise|Too early/ }),
   ).toBeVisible();
   await expect(page.locator(".chart-axis-x")).toHaveText("Generation (count)");
   await expect(page.getByText("Champion vs baselines")).toBeVisible();

@@ -18,7 +18,7 @@ interface ResultVerdict {
   glyph: string;
 }
 
-/** Answers "did performance improve?" using only Python-reported fitness. */
+/** Compares the champion with the first generation using only Python-reported fitness. */
 export function fitnessVerdict(result: RunResultV1): ResultVerdict {
   const first = result.fitnessHistory[0];
   if (first === undefined || result.fitnessHistory.length < 2) {
@@ -33,13 +33,13 @@ export function fitnessVerdict(result: RunResultV1): ResultVerdict {
   const span = `from ${first.bestFitness.toFixed(1)} in the first generation to ${result.champion.fitness.toFixed(1)}`;
   return gain > 1e-6
     ? {
-        headline: "Yes, the cars got better over the run",
-        evidence: `The best score rose by ${gain.toFixed(1)}, ${span}.`,
+        headline: "The best score rose over the run",
+        evidence: `The best score rose by ${gain.toFixed(1)}, ${span}. Elitism makes a rise likely, so this alone does not show that evolution beat random search.`,
         tone: "success",
         glyph: "↑",
       }
     : {
-        headline: "No, the cars did not get better over the run",
+        headline: "The best score did not rise over the run",
         evidence: `The best score went ${span}. A longer plan may give evolution more chances.`,
         tone: "warning",
         glyph: "→",
