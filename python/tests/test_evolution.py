@@ -158,15 +158,22 @@ def test_fitness_terms_add_up_exactly() -> None:
     crashed_halfway = replace(
         baseline, finished=False, steps=200, progress_fraction=0.5, collision_count=2
     )
-    finished_in_half_time = replace(
-        baseline, finished=True, steps=300, progress_fraction=1.0, collision_count=0
+    # A quarter of the time limit, not half: at half, steps/limit and its complement are equal
+    # and an inverted time bonus would go unnoticed.
+    finished_in_quarter_time = replace(
+        baseline, finished=True, steps=150, progress_fraction=1.0, collision_count=0
     )
+    finished_late = replace(finished_in_quarter_time, steps=450)
 
     # 1200 x progress - 75 per collision; no time bonus without a finish.
     assert episode_fitness(crashed_halfway, 600).fitness == pytest.approx(600.0 - 150.0)
     # 1200 + 1000 for the finish + 300 x the unused share of the time limit.
-    assert episode_fitness(finished_in_half_time, 600).fitness == pytest.approx(
-        1200.0 + 1000.0 + 150.0
+    assert episode_fitness(finished_in_quarter_time, 600).fitness == pytest.approx(
+        1200.0 + 1000.0 + 225.0
+    )
+    assert (
+        episode_fitness(finished_in_quarter_time, 600).fitness
+        > episode_fitness(finished_late, 600).fitness
     )
 
 
