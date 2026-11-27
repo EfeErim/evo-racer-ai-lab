@@ -205,7 +205,7 @@ class FixedCandidate:
 
 @dataclass(frozen=True, slots=True)
 class CandidateEvaluation:
-    """Exploit-resistant fitness result and its audit fields."""
+    """Fitness and the episode fields it came from."""
 
     fitness: float
     progress_fraction: float

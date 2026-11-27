@@ -30,3 +30,6 @@ def test_report_reads_every_saved_run() -> None:
         ("held-out, frozen vehicle", "fixed-ga", 24),
         ("held-out, frozen vehicle", "neat", 24),
     ]
+    # Pin one cell's values so a change to the pairing or the trimming is noticed.
+    assert rows[0]["iqm"] == pytest.approx(384.4733202333333)
+    assert rows[0]["wins"] == 12

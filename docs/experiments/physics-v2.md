@@ -69,8 +69,10 @@ same candidate count and seed; each run repeated with the vehicle genes fixed at
 balanced setup. [32 cells](data/heldout-v2-summary.json).
 
 Outcomes are finished / collided / timed out over `3` seeds. **Difference** is evolved
-minus control champion fitness, with the central 95% of the `27` paired resamples
-(descriptive, not a significance test). Lap seconds are for finishers.
+minus control champion fitness, with the range of the three seed differences in parentheses
+(the central 95% of the `27` paired resamples equals that range; descriptive, not a significance test).
+`npm run report:iqm` gives the interquartile mean of the differences with stratified-bootstrap
+intervals. Lap seconds are for finishers.
 
 | Track             | Budget   | Algorithm | Vehicle | Evolved | Control | Difference (interval) | Evolved laps (s)    | Control laps (s)    |
 | ----------------- | -------- | --------- | ------- | ------- | ------- | --------------------: | ------------------- | ------------------- |
