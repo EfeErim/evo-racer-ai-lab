@@ -33,6 +33,8 @@ jobs:
         run: npx playwright install chromium
       - name: Run source checks
         run: npm run check
+      - name: Rerun the learning benchmark against its saved cases
+        run: npm run test:learning
       # npm run check already built dist/, which the browser flows serve.
       - name: Run browser flows
         run: npx playwright test
