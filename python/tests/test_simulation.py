@@ -20,6 +20,7 @@ from evo_racer.simulation import (
     VehicleSetup,
     VehicleState,
     evaluate_episode,
+    progress_delta,
     step_physics,
 )
 from evo_racer.track_generation import generate_track_payload
@@ -380,3 +381,18 @@ def test_episode_rejects_invalid_duration_before_stepping(invalid: float) -> Non
             PurePursuitBaseline(),
             max_seconds=invalid,
         )
+
+
+@pytest.mark.parametrize(
+    ("previous", "current", "expected"),
+    [
+        (10.0, 12.5, 2.5),  # ordinary forward step
+        (12.5, 10.0, -2.5),  # ordinary wrong-way step
+        (99.0, 1.0, 2.0),  # forward over the start line
+        (1.0, 99.0, -2.0),  # wrong way over the start line: never a lap
+    ],
+)
+def test_progress_delta_unwraps_the_start_line_in_both_directions(
+    previous: float, current: float, expected: float
+) -> None:
+    assert progress_delta(previous, current, 100.0) == pytest.approx(expected)

@@ -667,6 +667,21 @@ def episode_step_limit(max_seconds: float) -> int:
     return round(max_seconds / FIXED_TIME_STEP)
 
 
+def progress_delta(previous: float, current: float, length: float) -> float:
+    """Signed path distance moved in one step, unwrapped across the start line.
+
+    A jump of more than half a lap means the car crossed the line: forward when the path
+    distance drops, backward when it rises, so driving the wrong way over it never counts
+    as a lap.
+    """
+    delta = current - previous
+    if delta < -length / 2.0:
+        return delta + length
+    if delta > length / 2.0:
+        return delta - length
+    return delta
+
+
 def evaluate_episode(
     geometry: TrackGeometry,
     controller: Controller,
@@ -738,12 +753,9 @@ def evaluate_episode(
         state = result.state
         steps = step_index + 1
         next_projection = result.projection
-        delta = next_projection.path_distance - previous_path_distance
-        if delta < -geometry.length / 2.0:
-            delta += geometry.length
-        elif delta > geometry.length / 2.0:
-            delta -= geometry.length
-        travelled_progress += delta
+        travelled_progress += progress_delta(
+            previous_path_distance, next_projection.path_distance, geometry.length
+        )
         best_progress = max(best_progress, travelled_progress)
         previous_path_distance = next_projection.path_distance
         projection = next_projection
