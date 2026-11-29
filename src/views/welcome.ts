@@ -1,4 +1,8 @@
-import type { PresetGeometryState, RunLibraryState } from "../app-store";
+import type {
+  PresetGeometryState,
+  RunLibraryAction,
+  RunLibraryState,
+} from "../app-store";
 import { escapeHtml } from "../html";
 import { TRACK_PRESETS, TRAINING_PRESETS } from "../onboarding";
 import { renderTrackSvg, trackLengthMeters } from "../track-renderer";
@@ -10,23 +14,90 @@ const STATUS_LABELS: Record<string, string> = {
   completed: "Completed",
 };
 
+type ReadyLibrary = Extract<RunLibraryState, { status: "ready" }>;
+type SavedRun = ReadyLibrary["value"]["runs"][number];
+
+function retryNotice(message: string): string {
+  return `
+    <div class="notice is-error" role="alert">
+      <p>${escapeHtml(message)}</p>
+      <button class="button secondary compact" type="button" data-action="retry-run-library">Retry saved runs</button>
+    </div>
+  `;
+}
+
+function runActionButton(
+  run: SavedRun,
+  pending: ReadyLibrary["pending"],
+  action: RunLibraryAction,
+  label: string,
+  busyLabel: string,
+): string {
+  const tone = action === "delete" ? "danger" : "secondary";
+  const busy = pending?.action === action && pending.runId === run.runId;
+  return `<button class="button ${tone} compact" type="button" data-run-action="${action}" data-run-id="${escapeHtml(run.runId)}" ${pending === undefined ? "" : "disabled"}>${busy ? busyLabel : label}</button>`;
+}
+
+function savedRunRow(run: SavedRun, pending: ReadyLibrary["pending"]): string {
+  const primary = run.resumable
+    ? runActionButton(run, pending, "resume", "Resume", "Restoring…")
+    : run.championFitness !== null
+      ? runActionButton(run, pending, "open", "Open results", "Opening…")
+      : `<button class="button secondary compact" type="button" disabled>No results</button>`;
+  return `
+    <tr>
+      <th scope="row">${escapeHtml(run.trackName)}</th>
+      <td>${String(run.generation)} of ${String(run.totalGenerations)}</td>
+      <td>${escapeHtml(STATUS_LABELS[run.status] ?? run.status)}</td>
+      <td class="data-id">${escapeHtml(run.runId.slice(0, 18))}</td>
+      <td>
+        <div class="library-actions">
+          ${primary}
+          ${runActionButton(run, pending, "export", "Export", "Exporting…")}
+          ${runActionButton(run, pending, "delete", "Delete", "Deleting…")}
+        </div>
+      </td>
+    </tr>
+  `;
+}
+
+function savedRunsBody(runLibrary: RunLibraryState): string {
+  if (runLibrary.status === "loading") {
+    return "<p>Loading local run files…</p>";
+  }
+  if (runLibrary.status === "unavailable") {
+    return retryNotice(runLibrary.message);
+  }
+  const notice =
+    runLibrary.notice.tone === "error"
+      ? retryNotice(runLibrary.notice.message)
+      : `<p class="notice is-${runLibrary.notice.tone}" role="status">${escapeHtml(runLibrary.notice.message)}</p>`;
+  const { runs, isolated } = runLibrary.value;
+  if (runs.length === 0) {
+    return `${notice}<p>No saved runs yet. Every run you start will appear here.</p>`;
+  }
+  return `
+    ${notice}
+    <div class="table-scroll" tabindex="0" role="region" aria-label="Saved runs table">
+      <table>
+      <thead><tr><th>Track</th><th>Generations</th><th>Status</th><th>Run</th><th>Actions</th></tr></thead>
+      <tbody>${runs.map((run) => savedRunRow(run, runLibrary.pending)).join("")}</tbody>
+      </table>
+    </div>
+    ${
+      isolated.length === 0
+        ? ""
+        : `<p role="status">${String(isolated.length)} damaged run record(s) were set aside. The other runs are unaffected.</p>`
+    }
+  `;
+}
+
 export function renderWelcome(
   runLibrary: RunLibraryState,
   presetGeometry: PresetGeometryState,
 ): string {
   const pending =
     runLibrary.status === "ready" ? runLibrary.pending : undefined;
-  const libraryNotice =
-    runLibrary.status === "ready"
-      ? runLibrary.notice.tone === "error"
-        ? `
-            <div class="notice is-error" role="alert">
-              <p>${escapeHtml(runLibrary.notice.message)}</p>
-              <button class="button secondary compact" type="button" data-action="retry-run-library">Retry saved runs</button>
-            </div>
-          `
-        : `<p class="notice is-${runLibrary.notice.tone}" role="status">${escapeHtml(runLibrary.notice.message)}</p>`
-      : "";
   const forceSavedRunsOpen =
     runLibrary.status === "unavailable" ||
     (runLibrary.status === "ready" && runLibrary.notice.tone === "error");
@@ -36,58 +107,6 @@ export function renderWelcome(
       : runLibrary.status === "loading"
         ? "Loading"
         : "No response yet";
-  const savedRuns =
-    runLibrary.status === "loading"
-      ? "<p>Loading local run files…</p>"
-      : runLibrary.status === "unavailable"
-        ? `
-            <div class="notice is-error" role="alert">
-              <p>${escapeHtml(runLibrary.message)}</p>
-              <button class="button secondary compact" type="button" data-action="retry-run-library">Retry saved runs</button>
-            </div>
-          `
-        : runLibrary.value.runs.length === 0
-          ? `${libraryNotice}<p>No saved runs yet. Every run you start will appear here.</p>`
-          : `
-            ${libraryNotice}
-            <div class="table-scroll" tabindex="0" role="region" aria-label="Saved runs table">
-              <table>
-              <thead><tr><th>Track</th><th>Generations</th><th>Status</th><th>Run</th><th>Actions</th></tr></thead>
-              <tbody>
-                ${runLibrary.value.runs
-                  .map(
-                    (run) => `
-                      <tr>
-                        <th scope="row">${escapeHtml(run.trackName)}</th>
-                        <td>${String(run.generation)} of ${String(run.totalGenerations)}</td>
-                        <td>${escapeHtml(STATUS_LABELS[run.status] ?? run.status)}</td>
-                        <td class="data-id">${escapeHtml(run.runId.slice(0, 18))}</td>
-                        <td>
-                          <div class="library-actions">
-                            ${
-                              run.resumable
-                                ? `<button class="button secondary compact" type="button" data-run-action="resume" data-run-id="${escapeHtml(run.runId)}" ${pending === undefined ? "" : "disabled"}>${pending?.action === "resume" && pending.runId === run.runId ? "Restoring…" : "Resume"}</button>`
-                                : run.championFitness !== null
-                                  ? `<button class="button secondary compact" type="button" data-run-action="open" data-run-id="${escapeHtml(run.runId)}" ${pending === undefined ? "" : "disabled"}>${pending?.action === "open" && pending.runId === run.runId ? "Opening…" : "Open results"}</button>`
-                                  : `<button class="button secondary compact" type="button" disabled>No results</button>`
-                            }
-                            <button class="button secondary compact" type="button" data-run-action="export" data-run-id="${escapeHtml(run.runId)}" ${pending === undefined ? "" : "disabled"}>${pending?.action === "export" && pending.runId === run.runId ? "Exporting…" : "Export"}</button>
-                            <button class="button danger compact" type="button" data-run-action="delete" data-run-id="${escapeHtml(run.runId)}" ${pending === undefined ? "" : "disabled"}>${pending?.action === "delete" && pending.runId === run.runId ? "Deleting…" : "Delete"}</button>
-                          </div>
-                        </td>
-                      </tr>
-                    `,
-                  )
-                  .join("")}
-              </tbody>
-              </table>
-            </div>
-            ${
-              runLibrary.value.isolated.length === 0
-                ? ""
-                : `<p role="status">${String(runLibrary.value.isolated.length)} damaged run record(s) were set aside. The other runs are unaffected.</p>`
-            }
-          `;
   const recommendedTrack = TRACK_PRESETS[0];
   const recommendedPlan = TRAINING_PRESETS[0];
   const compiled =
@@ -132,7 +151,7 @@ export function renderWelcome(
           <h2 id="saved-runs-title">Saved runs</h2>
           <span class="chip">${savedRunCount}</span>
         </summary>
-        <div class="disclosure-body">${savedRuns}</div>
+        <div class="disclosure-body">${savedRunsBody(runLibrary)}</div>
       </details>
     </section>
   `;

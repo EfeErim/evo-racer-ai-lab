@@ -164,67 +164,10 @@ export function renderResults(
     `;
   }
   const snapshot = simulation.snapshot;
-  const verdict = fitnessVerdict(result);
-  const saved = savedRunStatus(runLibrary, snapshot.runId);
   const racingLine = result.racingLineComparison;
-  const comparisons = result.baselineComparisons
-    .map(
-      (item) => `
-        <tr>
-          <th scope="row">${escapeHtml(item.label)}</th>
-          <td>${item.fitness.toFixed(1)}</td>
-          <td>${(item.progress * 100).toFixed(1)}%</td>
-          <td>${outcomeLabel(item)}</td>
-        </tr>
-      `,
-    )
-    .join("");
-  const previous =
-    snapshot.previousRuns.length === 0
-      ? "<p>No earlier run has the same track and evaluation budget.</p>"
-      : `
-        <p class="field-help">Only runs with the same track, population, generations, and seconds per attempt are listed.</p>
-        <div class="table-scroll" tabindex="0" role="region" aria-label="Earlier comparable runs table">
-          <table>
-          <thead><tr><th>Run</th><th>Network</th><th>Seed</th><th>Generations</th><th>Champion fitness</th><th>Lap progress</th></tr></thead>
-          <tbody>
-            ${snapshot.previousRuns
-              .map(
-                (run) => `
-                  <tr>
-                    <th scope="row" class="data-id">${escapeHtml(run.runId.slice(0, 16))}</th>
-                    <td>${run.algorithm === "neat" ? "Growing" : "Fixed"}</td>
-                    <td>${String(run.seed)}</td>
-                    <td>${String(run.generationsCompleted)}</td>
-                    <td>${run.championFitness.toFixed(1)}</td>
-                    <td>${(run.championProgress * 100).toFixed(1)}%</td>
-                  </tr>
-                `,
-              )
-              .join("")}
-          </tbody>
-          </table>
-        </div>
-      `;
   return `
     <section class="page results-page" aria-labelledby="page-title">
-      <header class="results-header">
-        <span class="status-glyph is-${verdict.tone} is-large" aria-hidden="true">${verdict.glyph}</span>
-        <div class="results-title">
-          <h1 id="page-title" tabindex="-1">${verdict.headline}</h1>
-          <p class="page-lead">${verdict.evidence}</p>
-          <p class="saved-status"><span class="status-glyph is-${saved.tone}" aria-hidden="true">${saved.glyph}</span> ${saved.label}</p>
-        </div>
-        <div class="results-actions">
-          <button class="button secondary" type="button" data-action="revise-setup">
-            <span aria-hidden="true">←</span>
-            Change setup and race again
-          </button>
-          <button class="button primary" type="button" data-action="new-setup">
-            New race
-          </button>
-        </div>
-      </header>
+      ${resultsHeader(fitnessVerdict(result), savedRunStatus(runLibrary, snapshot.runId))}
 
       <dl class="answer-list" aria-label="Result summary">
         <div>
@@ -259,7 +202,7 @@ export function renderResults(
             <h2 id="baseline-title">Champion vs baselines</h2>
             <p class="field-help">Same track and car setup. The seeded random network is untrained. Pure Pursuit is a hand-written driver, shown at its best of several caution levels for this car.</p>
             <div class="table-scroll" tabindex="0" role="region" aria-label="Champion and baseline table">
-              <table><thead><tr><th>Driver</th><th>Fitness</th><th>Lap</th><th>Outcome</th></tr></thead><tbody>${comparisons}</tbody></table>
+              <table><thead><tr><th>Driver</th><th>Fitness</th><th>Lap</th><th>Outcome</th></tr></thead><tbody>${baselineRows(result)}</tbody></table>
             </div>
           </section>
         </div>
@@ -267,28 +210,105 @@ export function renderResults(
 
       <details class="disclosure result-details">
         <summary><h2>Earlier comparable runs</h2><span class="chip">${String(snapshot.previousRuns.length)}</span></summary>
-        <div class="disclosure-body" id="run-comparison-title">${previous}</div>
+        <div class="disclosure-body" id="run-comparison-title">${previousRunsTable(snapshot.previousRuns)}</div>
       </details>
       <details class="disclosure result-details">
         <summary><h2>Run details</h2></summary>
-        <div class="disclosure-body">
-          <dl class="fact-grid">
-            <div><dt>Track</dt><dd>${escapeHtml(result.metadata.trackName)}</dd></div>
-            <div><dt>Network</dt><dd>${result.metadata.algorithm === "neat" ? "Growing (NEAT)" : "Fixed (GA)"}</dd></div>
-            <div><dt>Seed</dt><dd>${String(result.metadata.seed)}</dd></div>
-            <div><dt>Generations</dt><dd>${String(result.metadata.generationsCompleted)} of ${String(result.metadata.generationsRequested)}</dd></div>
-            <div><dt>Run</dt><dd class="data-id">${escapeHtml(result.metadata.runId)}</dd></div>
-            <div><dt>Champion</dt><dd class="data-id">${escapeHtml(result.champion.candidateId)}</dd></div>
-            <div><dt>Track SHA-256</dt><dd class="data-id">${escapeHtml(result.metadata.trackSha256.slice(0, 12))}…</dd></div>
-          </dl>
-          ${
-            racingLine === undefined
-              ? ""
-              : `<p class="field-help">Ideal line: average deviation ${racingLine.meanDeviationMeters.toFixed(2)} m (target at most ${racingLine.meanToleranceMeters.toFixed(2)} m), 95th percentile ${racingLine.p95DeviationMeters.toFixed(2)} m (target at most ${racingLine.p95ToleranceMeters.toFixed(2)} m). The line minimizes curvature. It is a benchmark, not the fastest possible lap.</p>`
-          }
-        </div>
+        <div class="disclosure-body">${runDetails(result)}</div>
       </details>
     </section>
+  `;
+}
+
+function resultsHeader(
+  verdict: ResultVerdict,
+  saved: ReturnType<typeof savedRunStatus>,
+): string {
+  return `
+    <header class="results-header">
+      <span class="status-glyph is-${verdict.tone} is-large" aria-hidden="true">${verdict.glyph}</span>
+      <div class="results-title">
+        <h1 id="page-title" tabindex="-1">${verdict.headline}</h1>
+        <p class="page-lead">${verdict.evidence}</p>
+        <p class="saved-status"><span class="status-glyph is-${saved.tone}" aria-hidden="true">${saved.glyph}</span> ${saved.label}</p>
+      </div>
+      <div class="results-actions">
+        <button class="button secondary" type="button" data-action="revise-setup">
+          <span aria-hidden="true">←</span>
+          Change setup and race again
+        </button>
+        <button class="button primary" type="button" data-action="new-setup">
+          New race
+        </button>
+      </div>
+    </header>
+  `;
+}
+
+function baselineRows(result: RunResultV1): string {
+  return result.baselineComparisons
+    .map(
+      (item) => `
+        <tr>
+          <th scope="row">${escapeHtml(item.label)}</th>
+          <td>${item.fitness.toFixed(1)}</td>
+          <td>${(item.progress * 100).toFixed(1)}%</td>
+          <td>${outcomeLabel(item)}</td>
+        </tr>
+      `,
+    )
+    .join("");
+}
+
+function previousRunsTable(
+  previousRuns: ObservationSnapshotV1["previousRuns"],
+): string {
+  if (previousRuns.length === 0) {
+    return "<p>No earlier run has the same track and evaluation budget.</p>";
+  }
+  const rows = previousRuns
+    .map(
+      (run) => `
+        <tr>
+          <th scope="row" class="data-id">${escapeHtml(run.runId.slice(0, 16))}</th>
+          <td>${run.algorithm === "neat" ? "Growing" : "Fixed"}</td>
+          <td>${String(run.seed)}</td>
+          <td>${String(run.generationsCompleted)}</td>
+          <td>${run.championFitness.toFixed(1)}</td>
+          <td>${(run.championProgress * 100).toFixed(1)}%</td>
+        </tr>
+      `,
+    )
+    .join("");
+  return `
+    <p class="field-help">Only runs with the same track, population, generations, and seconds per attempt are listed.</p>
+    <div class="table-scroll" tabindex="0" role="region" aria-label="Earlier comparable runs table">
+      <table>
+      <thead><tr><th>Run</th><th>Network</th><th>Seed</th><th>Generations</th><th>Champion fitness</th><th>Lap progress</th></tr></thead>
+      <tbody>${rows}</tbody>
+      </table>
+    </div>
+  `;
+}
+
+function runDetails(result: RunResultV1): string {
+  const { metadata } = result;
+  const racingLine = result.racingLineComparison;
+  const lineNote =
+    racingLine === undefined
+      ? ""
+      : `<p class="field-help">Ideal line: average deviation ${racingLine.meanDeviationMeters.toFixed(2)} m (target at most ${racingLine.meanToleranceMeters.toFixed(2)} m), 95th percentile ${racingLine.p95DeviationMeters.toFixed(2)} m (target at most ${racingLine.p95ToleranceMeters.toFixed(2)} m). The line minimizes curvature. It is a benchmark, not the fastest possible lap.</p>`;
+  return `
+    <dl class="fact-grid">
+      <div><dt>Track</dt><dd>${escapeHtml(metadata.trackName)}</dd></div>
+      <div><dt>Network</dt><dd>${metadata.algorithm === "neat" ? "Growing (NEAT)" : "Fixed (GA)"}</dd></div>
+      <div><dt>Seed</dt><dd>${String(metadata.seed)}</dd></div>
+      <div><dt>Generations</dt><dd>${String(metadata.generationsCompleted)} of ${String(metadata.generationsRequested)}</dd></div>
+      <div><dt>Run</dt><dd class="data-id">${escapeHtml(metadata.runId)}</dd></div>
+      <div><dt>Champion</dt><dd class="data-id">${escapeHtml(result.champion.candidateId)}</dd></div>
+      <div><dt>Track SHA-256</dt><dd class="data-id">${escapeHtml(metadata.trackSha256.slice(0, 12))}…</dd></div>
+    </dl>
+    ${lineNote}
   `;
 }
 
