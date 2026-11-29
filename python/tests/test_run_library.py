@@ -48,6 +48,18 @@ def test_record_from_other_physics_is_isolated(tmp_path: Path) -> None:
         validate_run_document(document)
 
 
+@pytest.mark.parametrize("run_id", [".", "..", "...", "", "run/1", "run\\1"])
+def test_run_ids_that_leave_the_runs_folder_are_rejected(tmp_path: Path, run_id: str) -> None:
+    (tmp_path / "run.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "runs").mkdir()
+    with pytest.raises(RunRecordError):
+        delete_run(run_id, tmp_path)
+    with pytest.raises(RunRecordError):
+        read_run_document(run_id, tmp_path)
+    assert (tmp_path / "run.json").exists()
+    assert (tmp_path / "runs").is_dir()
+
+
 def _session(
     *,
     algorithm: str = "fixed-ga",

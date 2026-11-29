@@ -276,6 +276,8 @@ def _safe_run_id(value: object) -> str:
             not (character.isascii() and (character.isalnum() or character in "._-"))
             for character in value
         )
+        # "." and ".." would resolve to the runs folder or the data root itself.
+        or not value.strip(".")
     ):
         raise RunRecordError("runId contains unsupported characters.")
     return value
